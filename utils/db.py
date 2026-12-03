@@ -1,36 +1,54 @@
-import pandas as pd
-from sqlalchemy import create_engine
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
-from utils.config import DB_PATH, GOLD_DIR, SILVER_DIR
+# Charge les variables du fichier .env
+load_dotenv()
 
 
 def get_engine() -> Engine:
-    """Crée et retourne le moteur SQLAlchemy connecté à la base SQLite."""
-    GOLD_DIR.mkdir(parents=True, exist_ok=True)
-    return create_engine(f"sqlite:///{DB_PATH}")
+    """Crée et retourne le moteur SQLAlchemy connecté à PostgreSQL."""
+    user = os.getenv("POSTGRES_USER")
+    password = os.getenv("POSTGRES_PASSWORD")
+    host = os.getenv("POSTGRES_HOST", "localhost")
+    port = os.getenv("POSTGRES_PORT", "5432")
+    db = os.getenv("POSTGRES_DB")
+
+    url = f"postgresql+psycopg2://{user}:{password}@{host}:{port}/{db}"
+    return create_engine(url)
 
 
-def load_silver_to_db() -> None:
-    """
-    Charge les fichiers Parquet de la couche Silver dans la base SQLite
-    pour permettre les transformations Gold en SQL.
-    """
+def execute_sql_file(sql_path: Path) -> None:
+    """Lit un fichier .sql et exécute les requêtes dans PostgreSQL."""
+    if not sql_path.exists():
+        raise FileNotFoundError(f"Fichier SQL introuvable : {sql_path}")
+
+    sql_content = sql_path.read_text(encoding="utf-8")
+    statements = [stmt.strip() for stmt in sql_content.split(";") if stmt.strip()]
+
     engine = get_engine()
+    with engine.begin() as conn:
+        for stmt in statements:
+            conn.execute(text(stmt))
 
-    tables = {
-        "silver_fct_production": SILVER_DIR / "fct_production.parquet",
-        "silver_dim_date": SILVER_DIR / "dim_date.parquet",
-    }
 
-    for table_name, file_path in tables.items():
-        if not file_path.exists():
-            raise FileNotFoundError(f"Fichier Silver manquant : {file_path}")
-
-        df = pd.read_parquet(file_path)
-        df.to_sql(table_name, con=engine, if_exists="replace", index=False)
-        print(f"[DB] Table '{table_name}' chargée ({len(df)} lignes).")
+def test_connection() -> None:
+    """Vérifie la connexion et affiche les schémas disponibles."""
+    engine = get_engine()
+    with engine.connect() as conn:
+        result = conn.execute(
+            text(
+                "SELECT schema_name FROM information_schema.schemata "
+                "WHERE schema_name IN ('bronze', 'silver', 'gold') "
+                "ORDER BY schema_name;"
+            )
+        )
+        schemas = [row[0] for row in result]
+        print(f"[DB] Connexion PostgreSQL réussie ! Schémas trouvés : {schemas}")
 
 
 if __name__ == "__main__":
-    load_silver_to_db()
+    test_connection()
